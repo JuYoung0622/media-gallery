@@ -19,6 +19,7 @@ Files already in public/media/ that pass the checks are not downloaded again.
 Every failure goes to the log and to build_failed.txt; nothing falls back to
 the original (hotlinked) URL. STRICT=1 makes any failure exit with status 1.
 """
+import hashlib
 import html
 import json
 import os
@@ -166,8 +167,12 @@ def page_video_urls(page_url):
     return urls
 
 
-def fetch_video(url, source, dest):
-    """Original URL, then the URLs on the source page, then the Wayback Machine."""
+def fetch_video(url, source, dest, taken=frozenset()):
+    """Original URL, then the URLs on the source page, then the Wayback Machine.
+
+    taken: other items' video URLs. A source page often holds several videos;
+    those belong to other items and must not stand in for this one.
+    """
     reasons = []
     reason = curl(url, dest, is_video)
     if not reason:
@@ -175,7 +180,7 @@ def fetch_video(url, source, dest):
     reasons.append(f"original: {reason}")
     if url.startswith(("media/", "/media/")):
         return "; ".join(reasons)
-    for alt in [u for u in page_video_urls(source) if u != url][:5]:
+    for alt in [u for u in page_video_urls(source) if u != url and u not in taken][:5]:
         if not curl(alt, dest, is_video):
             print(f"  video: recovered from source page {alt}")
             return None
@@ -215,6 +220,7 @@ def normalize(data):
             "category": str(category),
             "poster": str(pick(raw, "poster") or "").strip(),
             "video_url": video,
+            "original_url": video,
             "source": str(pick(raw, "source") or "").strip(),
             "type": kind,
             "youtube_id": yt.group(1) if (kind == "youtube" and yt) else None,
@@ -222,9 +228,28 @@ def normalize(data):
     return out
 
 
+def drop_wrong_duplicates(items):
+    """Delete local videos that are byte-identical across items with different
+    original URLs: one of them was filled with another item's video. The
+    files are fetched again, each from its own URL."""
+    by_hash = {}
+    for item in items:
+        f = MEDIA / f"{item['id']}.mp4"
+        if item["type"] == "video" and is_video(f):
+            digest = hashlib.sha1(f.read_bytes()).hexdigest()
+            by_hash.setdefault(digest, []).append(item)
+    for group in by_hash.values():
+        if len({i["video_url"] for i in group}) > 1:
+            names = ", ".join(i["id"] for i in group)
+            print(f"identical files for different URLs, fetching again: {names}")
+            for i in group:
+                (MEDIA / f"{i['id']}.mp4").unlink()
+
+
 def fetch_media(items):
     """Make every video and poster local. Returns (failure lines, YouTube embed lines)."""
     failures, embeds = [], []
+    drop_wrong_duplicates(items)
     for item in items:
         iid = item["id"]
         print(f"- {iid} [{item['type']}]")
@@ -240,7 +265,8 @@ def fetch_media(items):
                           else "no YouTube id in video_url or source")
             else:
                 dest.unlink(missing_ok=True)
-                reason = fetch_video(item["video_url"], item["source"], dest)
+                taken = {i["original_url"] for i in items if i is not item and i["original_url"]}
+                reason = fetch_video(item["video_url"], item["source"], dest, taken)
             if reason and item["type"] == "youtube" and item["youtube_id"]:
                 # Not archived: play through YouTube's own player while the video exists there.
                 embeds.append(f"{iid}\tvideo\t{item['video_url']}\tYOUTUBE EMBED (not archived): {reason}")
@@ -379,7 +405,7 @@ def main():
             .replace("__TABS__", render_tabs(items))
             .replace("__CARDS__", "\n".join(render_card(i) for i in items))
             .replace("__COUNT__", str(len(items))))
-    public_items = [{k: v for k, v in i.items() if k not in ("youtube_id", "broken")} for i in items]
+    public_items = [{k: v for k, v in i.items() if k not in ("youtube_id", "broken", "original_url")} for i in items]
     (PUBLIC / "data.json").write_text(
         json.dumps({"items": public_items}, ensure_ascii=False, indent=2), encoding="utf-8")
     (PUBLIC / "index.html").write_text(page, encoding="utf-8")
