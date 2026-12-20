@@ -51,6 +51,9 @@ def load_data():
         return json.loads(raw)
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "data.json"
     print(f"data: {path}")
+    if not path.exists():
+        sys.exit("::error::No gallery data. Set the GALLERY_DATA secret "
+                 "(Settings > Secrets and variables > Actions) or add data.json.")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
