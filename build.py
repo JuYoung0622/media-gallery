@@ -123,18 +123,68 @@ def youtube(video_id, dest):
     if not shutil.which("yt-dlp"):
         return "yt-dlp is not installed"
     tmp = dest.with_name(dest.stem + ".part.mp4")
-    result = subprocess.run(
-        ["yt-dlp", "-q", "--no-warnings", "--no-playlist",
-         "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]/b",
-         "--merge-output-format", "mp4", "-o", str(tmp),
-         f"https://www.youtube.com/watch?v={video_id}"],
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0 or not is_video(tmp):
+    last = ""
+    for client in (None, "tv", "web_safari", "android", "ios", "mweb"):
+        cmd = ["yt-dlp", "-q", "--no-warnings", "--no-playlist",
+               "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]/b",
+               "--merge-output-format", "mp4", "-o", str(tmp)]
+        if client:
+            cmd += ["--extractor-args", f"youtube:player_client={client}"]
+        result = subprocess.run(cmd + [f"https://www.youtube.com/watch?v={video_id}"],
+                                capture_output=True, text=True)
+        if result.returncode == 0 and is_video(tmp):
+            tmp.replace(dest)
+            print(f"  video: yt-dlp ok (client {client or 'default'})")
+            return None
         tmp.unlink(missing_ok=True)
-        return f"yt-dlp {result.returncode}: {result.stderr.strip()[-160:]}"
-    tmp.replace(dest)
-    return None
+        last = f"yt-dlp {result.returncode}: {result.stderr.strip()[-160:]}"
+    return last
+
+
+def page_video_urls(page_url):
+    """Video URLs found on the item's source page (<video src>, <source src>, og:video, bare .mp4 links)."""
+    if not page_url.startswith(("http://", "https://")):
+        return []
+    result = subprocess.run(
+        ["curl", "-fsSL", "--max-time", "60", "-H", f"Referer: {REFERER}",
+         "-H", f"User-Agent: {USER_AGENT}", page_url],
+        capture_output=True, text=True, errors="ignore",
+    )
+    if result.returncode != 0:
+        return []
+    text = result.stdout
+    found = re.findall(r'<(?:video|source)[^>]+src="([^"]+)"', text)
+    found += re.findall(r'property="og:video(?::url|:secure_url)?"[^>]+content="([^"]+)"', text)
+    found += re.findall(r'https?://[^"\'\s<>]+\.(?:mp4|webm)(?:\?[^"\'\s<>]*)?', text)
+    urls = []
+    for u in found:
+        u = html.unescape(u)
+        if u.startswith("//"):
+            u = "https:" + u
+        if u.startswith("http") and u not in urls:
+            urls.append(u)
+    return urls
+
+
+def fetch_video(url, source, dest):
+    """Original URL, then the URLs on the source page, then the Wayback Machine."""
+    reasons = []
+    reason = curl(url, dest, is_video)
+    if not reason:
+        return None
+    reasons.append(f"original: {reason}")
+    if url.startswith(("media/", "/media/")):
+        return "; ".join(reasons)
+    for alt in [u for u in page_video_urls(source) if u != url][:5]:
+        if not curl(alt, dest, is_video):
+            print(f"  video: recovered from source page {alt}")
+            return None
+    reasons.append("source page: no working video")
+    if not curl(f"https://web.archive.org/web/2id_/{url}", dest, is_video):
+        print("  video: recovered from Wayback Machine")
+        return None
+    reasons.append("wayback: no copy")
+    return "; ".join(reasons)
 
 
 # ---------- data ----------
@@ -173,8 +223,8 @@ def normalize(data):
 
 
 def fetch_media(items):
-    """Make every video and poster local. Returns a list of failure lines."""
-    failures = []
+    """Make every video and poster local. Returns (failure lines, YouTube embed lines)."""
+    failures, embeds = [], []
     for item in items:
         iid = item["id"]
         print(f"- {iid} [{item['type']}]")
@@ -190,13 +240,20 @@ def fetch_media(items):
                           else "no YouTube id in video_url or source")
             else:
                 dest.unlink(missing_ok=True)
-                reason = curl(item["video_url"], dest, is_video)
-            if reason:
+                reason = fetch_video(item["video_url"], item["source"], dest)
+            if reason and item["type"] == "youtube" and item["youtube_id"]:
+                # Not archived: play through YouTube's own player while the video exists there.
+                embeds.append(f"{iid}\tvideo\t{item['video_url']}\tYOUTUBE EMBED (not archived): {reason}")
+                print(f"  ~ video not archived, using YouTube embed: {reason}")
+                item["video_url"] = ""
+                item["embed"] = f"https://www.youtube-nocookie.com/embed/{item['youtube_id']}"
+                reason = None
+            elif reason:
                 failures.append(f"{iid}\tvideo\t{item['video_url']}\t{reason}")
                 print(f"  ! video failed: {reason}")
                 item["video_url"] = ""
                 item["broken"] = True
-            else:
+            elif "embed" not in item:
                 item["video_url"] = f"media/{iid}.mp4"
 
         poster = item["poster"]
@@ -215,7 +272,7 @@ def fetch_media(items):
             failures.append(f"{iid}\tposter\t\timage item has no poster")
             print("  ! image item has no poster")
             item["broken"] = True
-    return failures
+    return failures, embeds
 
 
 # ---------- rendering ----------
@@ -243,6 +300,22 @@ def render_card(item):
     poster, video, title = item["poster"], item["video_url"], item["title"]
     source = (f'<a class="source" href="{esc(item["source"])}" target="_blank" rel="noopener noreferrer">출처</a>'
               if item["source"] else "")
+    if item.get("embed"):
+        thumb = (f'<img src="{esc(poster)}" alt="" loading="lazy">' if poster
+                 else '<span class="missing">YouTube</span>')
+        opener = (f'<button class="thumb" type="button" data-kind="embed" data-embed="{esc(item["embed"])}" '
+                  f'data-title="{esc(title)}" aria-label="{esc(title)} 재생">'
+                  f'{thumb}<span class="play" aria-hidden="true"></span></button>')
+        return f'''<article class="card" data-cat="{esc(item["category"])}" data-id="{esc(item["id"])}">
+  {opener}
+  <div class="meta">
+    <h2>{esc(title)}</h2>
+    <p class="cat">{esc(item["category"])}</p>
+    <div class="actions">
+      {source or f'<a class="source" href="https://www.youtube.com/watch?v={esc(item["youtube_id"])}" target="_blank" rel="noopener noreferrer">YouTube</a>'}
+    </div>
+  </div>
+</article>'''
     if item["type"] == "image" or not video:
         kind = "image" if item["type"] == "image" else "broken"
         thumb = (f'<img src="{esc(poster)}" alt="{esc(title)}" loading="lazy">' if poster
@@ -298,7 +371,7 @@ def main():
     for stale in MEDIA.glob("*.part*"):
         stale.unlink()
 
-    failures = fetch_media(items)
+    failures, embeds = fetch_media(items)
 
     template = (ROOT / "template.html").read_text(encoding="utf-8")
     title = html.escape(os.environ.get("GALLERY_TITLE", "Gallery"))
@@ -314,25 +387,31 @@ def main():
     problems = verify(items)
     videos = [i for i in items if i["type"] != "image"]
     local = sum(1 for i in videos if i["video_url"].startswith("media/"))
+    embedded = sum(1 for i in videos if i.get("embed"))
     size = folder_size(PUBLIC)
 
     print()
-    print(f"items {len(items)}: videos {len(videos)} ({local} local, {len(videos) - local} failed), "
-          f"images {len(items) - len(videos)}")
+    print(f"items {len(items)}: videos {len(videos)} ({local} local, {embedded} YouTube embed, "
+          f"{len(videos) - local - embedded} failed), images {len(items) - len(videos)}")
     print(f"public/ total: {size / 1048576:.1f} MB")
     if size > WARN_BYTES:
         print(f"::warning::public/ is {size / 1048576:.0f} MB; GitHub Pages sites are limited to 1 GB")
 
     lines = failures + [f"CHECK\t{p}" for p in problems]
+    if embeds:
+        print(f"\n{len(embeds)} YouTube items play through YouTube's player (not archived):")
+        for line in embeds:
+            print("  " + line)
+    if lines or embeds:
+        FAILED_FILE.write_text("\n".join(lines + embeds) + "\n", encoding="utf-8")
     if lines:
-        FAILED_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"\n{len(failures)} download failures, {len(problems)} check problems "
               f"(written to {FAILED_FILE.name}):")
         for line in lines:
             print("  " + line)
         if strict:
             sys.exit("::error::Build failed under STRICT=1; see build_failed.txt")
-    else:
+    elif not embeds:
         FAILED_FILE.unlink(missing_ok=True)
         print("all media local and valid")
 

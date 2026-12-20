@@ -64,6 +64,7 @@
   .missing { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 13px; }
   .player img { display: block; width: 100%; max-height: 80vh; object-fit: contain; background: #000; }
   .player [hidden] { display: none; }
+  .player iframe { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 80vh; border: 0; background: #000; }
   .empty { color: var(--muted); text-align: center; padding: 60px 0; }
   @media (max-width: 520px) { .grid { grid-template-columns: repeat(2, 1fr); gap: 10px; } main { padding: 12px; } }
 </style>
@@ -88,6 +89,7 @@ __CARDS__
   <div class="player">
     <video id="video" referrerpolicy="no-referrer" preload="metadata" muted playsinline controls></video>
     <img id="vimg" alt="" hidden>
+    <iframe id="vembed" hidden title="YouTube" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
   </div>
   <div class="player-bar">
     <strong id="vtitle"></strong>
@@ -130,22 +132,27 @@ __CARDS__
   const vdl = document.getElementById('vdl');
   const vsrc = document.getElementById('vsrc');
   const vimg = document.getElementById('vimg');
+  const vembed = document.getElementById('vembed');
 
   document.querySelectorAll('button.thumb').forEach(btn => btn.addEventListener('click', () => {
     const card = btn.closest('.card');
     const src = card.querySelector('.source');
     const isVideo = btn.dataset.kind === 'video';
+    const isEmbed = btn.dataset.kind === 'embed';
     vtitle.textContent = btn.dataset.title;
     vsrc.hidden = !src;
     if (src) vsrc.href = src.href;
     video.hidden = !isVideo;
-    vimg.hidden = isVideo;
+    vimg.hidden = isVideo || isEmbed;
+    vembed.hidden = !isEmbed;
     vdl.hidden = !isVideo;
     if (isVideo) {
       video.src = btn.dataset.video;
       if (btn.dataset.poster) video.poster = btn.dataset.poster; else video.removeAttribute('poster');
       vdl.href = btn.dataset.video;
       vdl.download = card.dataset.id + '.mp4';
+    } else if (isEmbed) {
+      vembed.src = btn.dataset.embed + '?autoplay=1&rel=0';
     } else {
       vimg.src = btn.dataset.poster;
       vimg.alt = btn.dataset.title;
@@ -153,7 +160,7 @@ __CARDS__
     dlg.showModal();
     if (isVideo) video.play().catch(() => {});
   }));
-  function close() { video.pause(); video.removeAttribute('src'); video.load(); }
+  function close() { video.pause(); video.removeAttribute('src'); video.load(); vembed.removeAttribute('src'); }
   document.getElementById('vclose').addEventListener('click', () => dlg.close());
   dlg.addEventListener('close', close);
   dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
