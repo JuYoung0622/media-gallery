@@ -1,0 +1,53 @@
+name: Build and deploy gallery
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build gallery (downloads every video_url to public/media/{id}.mp4)
+        env:
+          GALLERY_DATA: ${{ secrets.GALLERY_DATA }}
+          GALLERY_TITLE: ${{ vars.GALLERY_TITLE }}
+        run: python3 build.py
+
+      - name: Put the site under the secret path
+        env:
+          GALLERY_PATH: ${{ secrets.GALLERY_PATH }}
+        run: |
+          if ! printf '%s' "$GALLERY_PATH" | grep -Eq '^[A-Za-z0-9_-]{16,}$'; then
+            echo "::error::Set the GALLERY_PATH secret: 16+ letters, digits, - or _"
+            exit 1
+          fi
+          mkdir -p "_site/$GALLERY_PATH"
+          cp -R public/. "_site/$GALLERY_PATH/"
+          cp site-root/index.html site-root/robots.txt _site/
+          touch _site/.nojekyll
+          du -sh _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@v4
