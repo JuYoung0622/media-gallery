@@ -3,7 +3,14 @@ name: Build and deploy gallery
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [ingest]
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      strict:
+        description: "Stop without deploying if any video or poster fails (1 = yes, 0 = no)"
+        default: "1"
 
 permissions:
   contents: read
@@ -20,11 +27,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build gallery (downloads every video_url to public/media/{id}.mp4)
+      # Files already downloaded by an earlier run are reused, not fetched again.
+      - name: Restore downloaded media
+        uses: actions/cache/restore@v4
+        with:
+          path: public/media
+          key: media-${{ github.run_id }}
+          restore-keys: media-
+
+      - name: Install yt-dlp (for YouTube items)
+        run: pip install -q yt-dlp
+
+      - name: Build gallery (downloads videos and posters to public/media/)
         env:
           GALLERY_DATA: ${{ secrets.GALLERY_DATA }}
           GALLERY_TITLE: ${{ vars.GALLERY_TITLE }}
+          STRICT: ${{ github.event.inputs.strict || vars.STRICT || '1' }}
         run: python3 build.py
+
+      - name: Save downloaded media
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: public/media
+          key: media-${{ github.run_id }}
+
+      - name: Upload failure list
+        if: always() && hashFiles('build_failed.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: build_failed
+          path: build_failed.txt
 
       - name: Put the site under the secret path
         env:

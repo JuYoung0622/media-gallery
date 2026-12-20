@@ -60,6 +60,10 @@
   .player-bar a, .player-bar button { font: inherit; font-size: 13px; text-decoration: none; padding: 6px 12px;
     border-radius: 8px; cursor: pointer; }
   .close { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .broken-note { margin: 2px 0 0; color: #ff9b85; font-size: 12px; }
+  .missing { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 13px; }
+  .player img { display: block; width: 100%; max-height: 80vh; object-fit: contain; background: #000; }
+  .player [hidden] { display: none; }
   .empty { color: var(--muted); text-align: center; padding: 60px 0; }
   @media (max-width: 520px) { .grid { grid-template-columns: repeat(2, 1fr); gap: 10px; } main { padding: 12px; } }
 </style>
@@ -81,7 +85,10 @@ __CARDS__
 </main>
 
 <dialog id="viewer" aria-label="영상 재생">
-  <div class="player"><video id="video" controls playsinline preload="auto"></video></div>
+  <div class="player">
+    <video id="video" referrerpolicy="no-referrer" preload="metadata" muted playsinline controls></video>
+    <img id="vimg" alt="" hidden>
+  </div>
   <div class="player-bar">
     <strong id="vtitle"></strong>
     <a id="vdl" class="dl" download>다운로드</a>
@@ -122,19 +129,29 @@ __CARDS__
   const vtitle = document.getElementById('vtitle');
   const vdl = document.getElementById('vdl');
   const vsrc = document.getElementById('vsrc');
+  const vimg = document.getElementById('vimg');
 
-  document.querySelectorAll('.thumb').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('button.thumb').forEach(btn => btn.addEventListener('click', () => {
     const card = btn.closest('.card');
     const src = card.querySelector('.source');
-    video.src = btn.dataset.video;
-    if (btn.dataset.poster) video.poster = btn.dataset.poster; else video.removeAttribute('poster');
+    const isVideo = btn.dataset.kind === 'video';
     vtitle.textContent = btn.dataset.title;
-    vdl.href = btn.dataset.video;
-    vdl.download = card.dataset.id + '.mp4';
     vsrc.hidden = !src;
     if (src) vsrc.href = src.href;
+    video.hidden = !isVideo;
+    vimg.hidden = isVideo;
+    vdl.hidden = !isVideo;
+    if (isVideo) {
+      video.src = btn.dataset.video;
+      if (btn.dataset.poster) video.poster = btn.dataset.poster; else video.removeAttribute('poster');
+      vdl.href = btn.dataset.video;
+      vdl.download = card.dataset.id + '.mp4';
+    } else {
+      vimg.src = btn.dataset.poster;
+      vimg.alt = btn.dataset.title;
+    }
     dlg.showModal();
-    video.play().catch(() => {});
+    if (isVideo) video.play().catch(() => {});
   }));
   function close() { video.pause(); video.removeAttribute('src'); video.load(); }
   document.getElementById('vclose').addEventListener('click', () => dlg.close());
